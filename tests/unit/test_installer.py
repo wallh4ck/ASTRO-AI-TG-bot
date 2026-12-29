@@ -43,6 +43,12 @@ ALPINE = Platform(os="alpine", arch="x86_64", init="openrc")
 MACOS = Platform(os="macos", arch="aarch64", init="launchd")
 DEBIAN = Platform(os="debian", arch="x86_64", init="systemd")
 
+
+@pytest.fixture(autouse=True)
+def _fake_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wizard refuses non-root on Linux; tests pretend to be root."""
+    monkeypatch.setattr(wiz.os, "geteuid", lambda: 0)
+
 TOKEN = "111111:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 
@@ -642,7 +648,7 @@ class TestClaim:
         secrets.set("setup_code", "123456")
         await _feed(dp, fake_bot, "/help", store, secrets, _setup_config())
         assert fake_bot.sent[-1] == (
-            "setup not finished — run the installer or send /start <code>"
+            "setup not finished — run the installer or send /start &lt;code&gt;"
         )
         # plain text is gated too
         await _feed(dp, fake_bot, "hello there", store, secrets, _setup_config())

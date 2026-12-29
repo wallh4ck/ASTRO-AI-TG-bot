@@ -65,7 +65,7 @@ class FakeLimaRunner:
             if remote == ["true"]:
                 return 0, b"", b""
             command = remote[-1] if remote[:2] == ["bash", "-c"] else ""
-            if command.startswith("base64 <"):
+            if command.startswith("head -c"):
                 return 0, base64.b64encode(b"hello"), b""
             return 0, b"FAKE-OUTPUT\n", b""
         return 0, b"", b""  # start / stop / delete succeed
@@ -254,7 +254,7 @@ class EchoBackend(RemoteToolsMixin):
         timeout: float | None = None, input_bytes: bytes | None = None,
     ) -> tuple[int, bytes, bytes]:
         self.remotes.append((remote_command, input_bytes))
-        if remote_command.startswith("base64 <"):
+        if remote_command.startswith("head -c"):
             return 0, base64.b64encode(b"payload"), b""
         return 0, b"", b""
 
@@ -265,7 +265,7 @@ class TestSshToolsTransport:
         await backend.execute(1, "ls", cwd="sub")
         assert backend.remotes[-1][0] == "cd /workspace/sub && exec bash -lc ls"
         assert await backend.read_file(1, "f.txt") == b"payload"
-        assert backend.remotes[-1][0] == "base64 < /workspace/f.txt"
+        assert backend.remotes[-1][0] == "head -c 262145 /workspace/f.txt | base64"
         await backend.write_file(1, "f.txt", b"data")
         remote, encoded = backend.remotes[-1]
         assert remote == "mkdir -p /workspace && base64 -d > /workspace/f.txt"

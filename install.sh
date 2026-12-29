@@ -98,6 +98,17 @@ fi
 echo "ASTRO TG installer bootstrap"
 echo "  os=$OS_KIND arch=$ARCH python=$PY"
 case "$PY" in
-    uv*) exec $PY -m astro_tg.installer "$@" ;;
+    uv*)
+        # uv-managed interpreters default to a per-user dir (~root) that the
+        # astro-tg service user cannot execute. Install them system-wide so
+        # the venv (and the service running it) works for that user; the
+        # wizard also writes this into the service file env for re-runs.
+        if [ "$(id -u)" = "0" ]; then
+            UV_PYTHON_DIR=/opt/astro-tg/python
+            if mkdir -p "$UV_PYTHON_DIR" && chmod 755 "$UV_PYTHON_DIR"; then
+                export UV_PYTHON_INSTALL_DIR="$UV_PYTHON_DIR"
+            fi
+        fi
+        exec $PY -m astro_tg.installer "$@" ;;
     *) exec "$PY" -m astro_tg.installer "$@" ;;
 esac

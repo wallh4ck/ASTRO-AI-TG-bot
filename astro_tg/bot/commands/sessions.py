@@ -14,6 +14,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
 from astro_tg.agent.orchestrator import AgentLoop
+from astro_tg.bot.access import is_admin, owner_id
 from astro_tg.bot.cleanup import send_tracked, wipe_chat
 from astro_tg.bot.mascot import session_start_message
 from astro_tg.config import Config
@@ -26,11 +27,16 @@ router = Router()
 GROUP_ADMIN_ONLY = "in groups only admins can do that — the session is shared"
 
 
-def _group_admin_ok(message: Message, config: Config) -> bool:
-    """True in private chats; in groups only for admins."""
+def _group_admin_ok(message: Message, config: Config, store: SessionStore) -> bool:
+    """True in private chats; in groups only for admins (config OR DB-claimed)."""
     if message.chat.type == "private":
         return True
-    return config.security.is_admin(message.from_user.id)
+    return is_admin(config, store, message.from_user.id)
+
+
+async def _stop_generation(agent: AgentLoop, chat_id: int) -> None:
+    """Cancel and await any running generation before mutating the session."""
+    await agent.cancel_and_wait(chat_id)
 
 
 async def _fresh_session_card(
@@ -48,11 +54,14 @@ async def _fresh_session_card(
 
 
 @router.message(Command("new"))
-async def cmd_new(message: Message, bot: Bot, store: SessionStore, config: Config) -> None:
+async def cmd_new(
+    message: Message, bot: Bot, store: SessionStore, config: Config, agent: AgentLoop
+) -> None:
     """/new — archive context for /resume, wipe chat, show mascot card."""
-    if not _group_admin_ok(message, config):
+    if not _group_admin_ok(message, config, store):
         await send_tracked(bot, store, message.chat.id, GROUP_ADMIN_ONLY)
         return
+    await _stop_generation(agent, message.chat.id)
     old = store.archive(message.chat.id)
     store.create(message.chat.id, title=None)
     note = (
@@ -64,11 +73,14 @@ async def cmd_new(message: Message, bot: Bot, store: SessionStore, config: Confi
 
 
 @router.message(Command("clear"))
-async def cmd_clear(message: Message, bot: Bot, store: SessionStore, config: Config) -> None:
+async def cmd_clear(
+    message: Message, bot: Bot, store: SessionStore, config: Config, agent: AgentLoop
+) -> None:
     """/clear — discard context entirely, wipe chat, show mascot card."""
-    if not _group_admin_ok(message, config):
+    if not _group_admin_ok(message, config, store):
         await send_tracked(bot, store, message.chat.id, GROUP_ADMIN_ONLY)
         return
+    await _stop_generation(agent, message.chat.id)
     old = store.delete(message.chat.id)
     store.create(message.chat.id)
     note = None
@@ -79,95 +91,132 @@ async def cmd_clear(message: Message, bot: Bot, store: SessionStore, config: Con
 
 
 @router.message(Command("sessions"))
-async def cmd_sessions(message: Message, bot: Bot, store: SessionStore, config: Config) -> None:
+async def cmd_sessions(
+    message: Message, bot: Bot, store: SessionStore, config: Config
+) -> None:
     """/sessions — archived sessions of the chat (admin-only in groups)."""
-    if not _group_admin_ok(message, config):
+    if not _group_admin_ok(message, config, store):
         await send_tracked(bot, store, message.chat.id, GROUP_ADMIN_ONLY)
         return
     archived = store.list_archived(message.chat.id)
     if not archived:
-        await message.reply("no saved sessions — they appear here after /new")
+        await send_tracked(bot, store, message.chat.id,
+                           "no saved sessions — they appear here after /new")
         return
     lines = ["saved sessions (resumable):"]
     for s in archived:
         title = f" — {html_escape(s.title)}" if s.title else ""
         lines.append(f"  {s.short_id}{title}  ({s.updated_at})")
-    lines.append("\nuse: /resume <short_id>")
-    await message.reply("\n".join(lines), parse_mode=None)
+    lines.append("\nuse: /resume &lt;short_id&gt;")
+    await send_tracked(bot, store, message.chat.id, "\n".join(lines))
 
 
 @router.message(Command("resume"))
 async def cmd_resume(
     message: Message, command: CommandObject, bot: Bot, store: SessionStore,
-    config: Config,
+    config: Config, agent: AgentLoop,
 ) -> None:
     """/resume — switch to an archived session (admin-only in groups)."""
-    if not _group_admin_ok(message, config):
+    if not _group_admin_ok(message, config, store):
         await send_tracked(bot, store, message.chat.id, GROUP_ADMIN_ONLY)
         return
     key = (command.args or "").strip()
     if not key:
-        await message.reply("usage: /resume <short_id or title> — see /sessions")
+        await send_tracked(
+            bot, store, message.chat.id,
+            "usage: /resume &lt;short_id or title&gt; — see /sessions")
         return
     session = store.find_archived(message.chat.id, key)
     if session is None:
-        await message.reply(f"no saved session matching “{key}” — see /sessions")
+        await send_tracked(
+            bot, store, message.chat.id,
+            f"no saved session matching “{html_escape(key)}” — see /sessions")
         return
+    await _stop_generation(agent, message.chat.id)
     store.resume(message.chat.id, session.id)
     title = f" — {html_escape(session.title)}" if session.title else ""
-    await message.reply(
-        f"resumed session `{session.short_id}`{title} "
-        f"({len(store.history(session.id))} messages restored)"
-    )
+    await send_tracked(
+        bot, store, message.chat.id,
+        f"resumed session <code>{session.short_id}</code>{title} "
+        f"({len(store.history(session.id))} messages restored)")
 
 
 @router.message(Command("rename"))
-async def cmd_rename(message: Message, command: CommandObject, store: SessionStore) -> None:
+async def cmd_rename(
+    message: Message, command: CommandObject, bot: Bot, store: SessionStore,
+    config: Config,
+) -> None:
+    """/rename — set the shared session title (admin-only in groups)."""
+    if not _group_admin_ok(message, config, store):
+        await send_tracked(bot, store, message.chat.id, GROUP_ADMIN_ONLY)
+        return
     title = (command.args or "").strip()
     if not title:
-        await message.reply("usage: /rename <title>")
+        await send_tracked(bot, store, message.chat.id, "usage: /rename &lt;title&gt;")
         return
     active = store.get_active(message.chat.id)
     if active is None:
         active = store.create(message.chat.id)
     store.rename(active.id, title[:100])
-    await message.reply(f"session renamed to “{html_escape(title[:100])}”")
+    await send_tracked(
+        bot, store, message.chat.id,
+        f"session renamed to “{html_escape(title[:100])}”")
 
 
 EFFORT_LEVELS = ("low", "medium", "high")
 
 
 @router.message(Command("effort"))
-async def cmd_effort(message: Message, command: CommandObject, store: SessionStore) -> None:
-    """/effort — reasoning depth: low | medium | high."""
+async def cmd_effort(
+    message: Message, command: CommandObject, bot: Bot, store: SessionStore,
+    config: Config,
+) -> None:
+    """/effort — reasoning depth: low | medium | high (admin-only in groups)."""
+    if not _group_admin_ok(message, config, store):
+        await send_tracked(bot, store, message.chat.id, GROUP_ADMIN_ONLY)
+        return
     value = (command.args or "").strip().lower()
     if value not in EFFORT_LEVELS:
-        await message.reply(
-            "usage: /effort <low|medium|high>\n"
+        await send_tracked(
+            bot, store, message.chat.id,
+            "usage: /effort &lt;low|medium|high&gt;\n"
             + "  low    — fast, cheap, shallow reasoning\n"
             + "  medium — balanced\n"
-            + "  high   — deep reasoning, slower"
-        )
+            + "  high   — deep reasoning, slower")
         return
     active = store.get_active(message.chat.id)
     if active is None:
         active = store.create(message.chat.id)
     store.set_effort(active.id, value)
-    model = f" {active.model} /" if active.model else ""
-    await message.reply(f"reasoning effort set:{model} {value}")
+    model = f" {html_escape(active.model)} /" if active.model else ""
+    await send_tracked(bot, store, message.chat.id, f"reasoning effort set:{model} {value}")
 
 
 @router.message(Command("delete"))
-async def cmd_delete(message: Message, command: CommandObject, store: SessionStore) -> None:
+async def cmd_delete(
+    message: Message, command: CommandObject, bot: Bot, store: SessionStore,
+    config: Config, agent: AgentLoop,
+) -> None:
+    """/delete — remove an archived session (admin-only in groups)."""
+    if not _group_admin_ok(message, config, store):
+        await send_tracked(bot, store, message.chat.id, GROUP_ADMIN_ONLY)
+        return
     key = (command.args or "").strip()
     if not key:
-        await message.reply("usage: /delete <short_id or title> — see /sessions")
+        await send_tracked(
+            bot, store, message.chat.id,
+            "usage: /delete &lt;short_id or title&gt; — see /sessions")
         return
     session = store.delete_archived(message.chat.id, key)
     if session is None:
-        await message.reply(f"no saved session matching “{key}”")
+        await send_tracked(
+            bot, store, message.chat.id,
+            f"no saved session matching “{html_escape(key)}”")
         return
-    await message.reply(f"session `{session.short_id}` deleted")
+    await _stop_generation(agent, message.chat.id)
+    await send_tracked(
+        bot, store, message.chat.id,
+        f"session <code>{session.short_id}</code> deleted")
 
 
 @router.message(Command("init"))
@@ -180,8 +229,10 @@ async def cmd_init(
 ) -> None:
     """/init — have the model explore the workspace and write ASTRO.md."""
     user_id = message.from_user.id
-    if message.chat.type != "private" and config.security.admin_ids:
-        user_id = config.security.admin_ids[0]
+    if message.chat.type != "private":
+        owner = owner_id(config, store)
+        if owner is not None:
+            user_id = owner
     await agent.init(bot, message.chat.id, user_id)
 
 
@@ -194,10 +245,13 @@ async def cmd_compact(
     config: Config,
 ) -> None:
     """/compact — summarize context, wipe chat, mascot card, "session compacted"."""
-    if not _group_admin_ok(message, config):
+    if not _group_admin_ok(message, config, store):
         await send_tracked(bot, store, message.chat.id, GROUP_ADMIN_ONLY)
         return
     user_id = message.from_user.id
-    if message.chat.type != "private" and config.security.admin_ids:
-        user_id = config.security.admin_ids[0]  # group: owner's provider connection
-    await agent.compact(bot, message.chat.id, user_id)
+    if message.chat.type != "private":
+        owner = owner_id(config, store)  # group: owner's provider connection
+        if owner is not None:
+            user_id = owner
+    await _stop_generation(agent, message.chat.id)
+    await agent.compact_now(bot, message.chat.id, user_id)

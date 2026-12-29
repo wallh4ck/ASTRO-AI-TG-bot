@@ -323,7 +323,7 @@ class TestPagination:
         assert "page 2/3" in text
         assert "  11. Model 10" in text
         assert "/models next" in text
-        assert "/model <id>" in text
+        assert "/model &lt;id&gt;" in text
 
 
 # -- dispatcher wiring smoke test (no network, fake bot) ---------------------------
@@ -433,7 +433,7 @@ class TestDispatcherSmoke:
         assert "Claude Sonnet 4.5" in reply
 
         reply = await app.send("1")
-        assert "model set: claude-haiku-4-5" in reply
+        assert "model set: <code>claude-haiku-4-5</code>" in reply
         session = app.store.get_active(1)
         assert session is not None
         assert session.provider == "anthropic"

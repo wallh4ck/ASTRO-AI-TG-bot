@@ -12,6 +12,10 @@ from __future__ import annotations
 
 LAUNCHD_LABEL = "org.astrotg.bot"
 
+# uv-managed interpreters live here (created by install.sh, 0755) so the
+# service user can execute the venv's interpreter.
+UV_PYTHON_INSTALL_DIR = "/opt/astro-tg/python"
+
 
 def render_openrc(command: str, config_path: str, user: str, log_path: str) -> str:
     return f"""#!/sbin/openrc-run
@@ -27,7 +31,7 @@ command="{command}"
 command_args="run --config {config_path}"
 command_user="{user}"
 supervisor="supervise-daemon"
-supervise_daemon_args="--env PYTHONUNBUFFERED=1 --umask 0077"
+supervise_daemon_args="--env PYTHONUNBUFFERED=1 --env UV_PYTHON_INSTALL_DIR={UV_PYTHON_INSTALL_DIR} --umask 0077"
 output_log="{log_path}"
 error_log="{log_path}"
 

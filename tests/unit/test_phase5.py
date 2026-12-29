@@ -922,7 +922,7 @@ class TestGroupMode:
         reply = await app.send("/model new-model high", user_id=2)
         assert "only admins" in reply
         reply = await app.send("/model new-model high", user_id=1)
-        assert "model set: new-model / high" in reply
+        assert "model set: <code>new-model</code> / high" in reply
         session = app.store.get_active(GROUP_ID)
         assert session.model == "new-model" and session.effort == "high"
 

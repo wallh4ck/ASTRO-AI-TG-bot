@@ -18,6 +18,7 @@ import os
 import random
 import shutil
 import signal
+import socket
 import time
 from pathlib import Path
 
@@ -114,8 +115,23 @@ class QemuBackend(RemoteToolsMixin, SandboxBackend):
         except ProcessLookupError:
             return False
         except PermissionError:
+            return self._pid_is_qemu(pid)
+        return self._pid_is_qemu(pid)
+
+    @staticmethod
+    def _pid_is_qemu(pid: int) -> bool:
+        """True only if /proc/<pid>/cmdline mentions qemu (PID reuse guard).
+
+        When /proc is unavailable (non-Linux, tests), the check cannot run
+        and the pid is assumed to be ours — same behaviour as before.
+        """
+        try:
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except ProcessLookupError:
+            return False
+        except OSError:
             return True
-        return True
+        return b"qemu" in cmdline
 
     def _read_pid(self, chat_id: int) -> int | None:
         try:
@@ -199,13 +215,24 @@ class QemuBackend(RemoteToolsMixin, SandboxBackend):
         template = (template_dir / "user-data").read_text()
         return template.replace("{{SSH_PUBLIC_KEY}}", pubkey)
 
+    @staticmethod
+    def _qemu_binary() -> str:
+        """System emulator matching the host arch (x86_64 or aarch64/arm64)."""
+        import platform
+
+        machine = platform.machine().lower()
+        if machine in ("aarch64", "arm64"):
+            return "qemu-system-aarch64"
+        return "qemu-system-x86_64"
+
     async def _boot(self, chat_id: int) -> None:
         if self._states.get(chat_id) != READY:
             self._states[chat_id] = CREATING
         vm = self.vm_dir(chat_id)
         port = self._allocate_port(chat_id)
+        qemu_bin = self._qemu_binary()
         args = [
-            "qemu-system-x86_64",
+            qemu_bin,
         ]
         if self.config.kvm:
             args.append("-enable-kvm")
@@ -224,7 +251,7 @@ class QemuBackend(RemoteToolsMixin, SandboxBackend):
         code, _, err = await self.runner.run(args)
         if code != 0:
             raise SandboxError(
-                "qemu failed to start — is qemu-system-x86_64 installed? "
+                f"qemu failed to start — is {qemu_bin} installed? "
                 f"({err.decode(errors='replace').strip()[:200] or 'no stderr'})"
             )
         try:
@@ -244,9 +271,23 @@ class QemuBackend(RemoteToolsMixin, SandboxBackend):
                 return int(port_file.read_text().strip())
             except ValueError:
                 pass
-        port = random.randint(20000, 40000)
+        port = self._free_port()
         port_file.write_text(str(port))
         return port
+
+    @staticmethod
+    def _free_port() -> int:
+        """A random port verified free by binding 127.0.0.1 first (a few tries)."""
+        for _ in range(5):
+            port = random.randint(20000, 40000)
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    s.bind(("127.0.0.1", port))
+                except OSError:
+                    continue  # taken: try another
+                return port
+        return random.randint(20000, 40000)  # last resort
 
     async def _wait_ssh(self, chat_id: int, port: int) -> None:
         deadline = self._clock() + self.config.ssh_ready_timeout  # type: ignore[misc]
@@ -317,7 +358,8 @@ class QemuBackend(RemoteToolsMixin, SandboxBackend):
                     return
                 await asyncio.sleep(0.5)
             try:
-                os.kill(pid, signal.SIGTERM)
+                if self._pid_is_qemu(pid):
+                    os.kill(pid, signal.SIGTERM)
             except (ProcessLookupError, PermissionError):
                 pass
         self._pid_file(chat_id).unlink(missing_ok=True)
@@ -326,6 +368,7 @@ class QemuBackend(RemoteToolsMixin, SandboxBackend):
 
     async def reset(self, chat_id: int) -> None:
         self._states[chat_id] = DESTROYING
+        await self._terminate(chat_id)  # never rmtree under a running VM
         vm = self.vm_dir(chat_id)
         if vm.exists():
             await asyncio.to_thread(shutil.rmtree, vm)
@@ -343,8 +386,9 @@ class QemuBackend(RemoteToolsMixin, SandboxBackend):
             if pid_file.exists():
                 try:
                     pid = int(pid_file.read_text().strip())
-                    os.kill(pid, signal.SIGTERM)
-                    log.info("reconcile: terminated leftover VM pid %s", pid)
+                    if self._pid_is_qemu(pid):
+                        os.kill(pid, signal.SIGTERM)
+                        log.info("reconcile: terminated leftover VM pid %s", pid)
                 except (ValueError, ProcessLookupError, PermissionError, OSError):
                     pass
                 pid_file.unlink(missing_ok=True)

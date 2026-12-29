@@ -74,6 +74,10 @@ class SandboxBackend(ABC):
         """List entries under *path* (workspace-relative by default)."""
 
     @abstractmethod
+    async def make_directory(self, chat_id: int, path: str) -> None:
+        """Create a directory, parents included (backend path policy applies)."""
+
+    @abstractmethod
     async def stop(self, chat_id: int) -> None:
         """Stop the environment, keeping its persistent files."""
 
@@ -91,3 +95,7 @@ class SandboxBackend(ABC):
 
     async def touch(self, chat_id: int) -> None:
         """Mark the environment as recently used (idle reaper hook)."""
+
+    async def exists(self, chat_id: int, path: str) -> bool:
+        """Does *path* exist in the chat's environment? (no content read)"""
+        raise SandboxError("existence check not supported by this backend")

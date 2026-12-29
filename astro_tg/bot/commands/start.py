@@ -28,7 +28,7 @@ CLAIMED = """{banner}
 ✦ next: /login to connect a provider, then /models to pick a model."""
 
 SETUP_HINT = (
-    "setup not finished — run the installer or send /start <code> "
+    "setup not finished — run the installer or send /start &lt;code&gt; "
     "(the 6-digit code printed by the installer)"
 )
 

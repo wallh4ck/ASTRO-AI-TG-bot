@@ -37,9 +37,47 @@ def _split(text: str) -> list[str]:
             nl = text.rfind("\n", start, end)
             if nl > start + 2000:
                 end = nl
+            end = _back_off_entity(text, start, end)
         chunks.append(text[start:end])
         start = end
     return chunks
+
+
+def split_with_footer(body: str, footer: str, cap: int = MAX_MESSAGE_LEN) -> list[str]:
+    """Split *body* so that appending *footer* to the LAST chunk still fits.
+
+    The footer (e.g. the <blockquote> signature) must never be cut in half,
+    so the final chunk's budget is reduced by the footer length; earlier
+    chunks may use the full cap. Assumes len(footer) < cap.
+    """
+    if len(body) + len(footer) <= cap:
+        return [body + footer]
+    last_cap = cap - len(footer)
+    chunks: list[str] = []
+    rest = body
+    while len(rest) > last_cap:
+        # never consume the whole rest here: the tail must stay for +footer
+        end = min(cap, len(rest) - 1)
+        nl = rest.rfind("\n", 0, end)
+        if nl > 2000:
+            end = nl
+        end = _back_off_entity(rest, 0, end)
+        chunks.append(rest[:end])
+        rest = rest[end:]
+    chunks.append(rest + footer)
+    return chunks
+
+
+def _back_off_entity(text: str, start: int, end: int) -> int:
+    """Never cut an HTML entity in half: back *end* up past a straddling `&`."""
+    amp = text.rfind("&", max(start, end - 10), end)
+    if amp == -1:
+        return end
+    semi = text.rfind(";", max(start, end - 10), end)
+    if amp > semi:
+        # an `&` without a closing `;` before the cut: move the cut before it
+        return max(start, amp)
+    return end
 
 
 async def wipe_chat(bot: Bot, store: SessionStore, chat_id: int) -> int:

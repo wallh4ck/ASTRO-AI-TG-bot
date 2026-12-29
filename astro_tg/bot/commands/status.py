@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from html import escape as html_escape
 
 from aiogram import Bot, Router
 from aiogram.filters import Command
@@ -34,14 +35,16 @@ async def cmd_status(
     session = store.get_active(message.chat.id)
     session_line = (
         f"<code>{session.short_id}</code>"
-        + (f" — {session.title}" if session.title else "")
+        + (f" — {html_escape(session.title)}" if session.title else "")
         + f", {len(store.history(session.id))} messages"
         if session
         else "—"
     )
-    provider_line = session.provider if session and session.provider else "— /login"
+    provider_line = (
+        html_escape(session.provider) if session and session.provider else "— /login"
+    )
     model_line = (
-        f"<code>{session.model}</code> / {session.effort}"
+        f"<code>{html_escape(session.model)}</code> / {session.effort}"
         if session and session.model
         else "— /models"
     )

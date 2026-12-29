@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import json
 import logging
-import shlex
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from astro_tg.sandbox.base import SandboxError
@@ -193,6 +193,28 @@ class ToolGateway:
         )
         return ToolResult(call_id=call_id, name=name, output=cap_output(output))
 
+    def _forbidden_path_strings(self) -> list[str]:
+        """Secrets/config/database paths for the best-effort shell denylist.
+
+        Arbitrary shell cannot be fully filtered — the VM backends are the
+        real boundary — but obvious references to the secrets/config files
+        are refused cheaply (P1-3c).
+        """
+        config = getattr(self.sandbox, "config", None)
+        if config is None:
+            return []
+        raw = [config.secrets_path, config.database_path, config.config_path]
+        out: list[str] = []
+        for value in raw:
+            if not value:
+                continue
+            out.append(value)
+            try:
+                out.append(str(Path(value).resolve()))
+            except OSError:
+                pass
+        return out
+
     async def _execute(self, chat_id: int, name: str, args: dict[str, Any]) -> str:
         if name == "shell":
             timeout = args.get("timeout", MAX_TIMEOUT)
@@ -200,6 +222,10 @@ class ToolGateway:
                 timeout = min(float(timeout), MAX_TIMEOUT)
             except (TypeError, ValueError):
                 timeout = MAX_TIMEOUT
+            command = str(args["command"])
+            for forbidden in self._forbidden_path_strings():
+                if forbidden and forbidden in command:
+                    return "error: that path is not allowed in shell commands"
             await self.sandbox.ensure(chat_id)
             result = await self.sandbox.execute(
                 chat_id, str(args["command"]), args.get("cwd"), timeout=max(timeout, 1.0)
@@ -220,9 +246,12 @@ class ToolGateway:
                 data = data[: int(limit)]
             return data.decode(errors="replace")
         if name == "write_file":
+            # ensure() FIRST: on a stopped VM the existence probe would hit a
+            # dead ssh transport, look like "missing", and clobber the file
+            # after the boot. Now the probe runs against a booted VM.
+            await self.sandbox.ensure(chat_id)
             if not args.get("overwrite") and await self._exists(chat_id, str(args["path"])):
                 return "error: file already exists — pass overwrite=true to replace it"
-            await self.sandbox.ensure(chat_id)
             await self.sandbox.write_file(
                 chat_id, str(args["path"]), str(args["content"]).encode()
             )
@@ -241,13 +270,23 @@ class ToolGateway:
             )
             return "\n".join(entries) if entries else "(empty)"
         if name == "make_directory":
+            # the backend applies its own path policy (native blacklist /
+            # workspace-relative check) and raises SandboxError on failure
+            # (nonzero mkdir exit code included)
+            path = str(args["path"])
             await self.sandbox.ensure(chat_id)
-            await self.sandbox.execute(chat_id, f"mkdir -p {shlex.quote(str(args['path']))}")
-            return f"created {args['path']}"
+            await self.sandbox.make_directory(chat_id, path)
+            return f"created {path}"
         raise ToolValidationError(f"unknown tool: {name}")  # pragma: no cover - guarded above
 
     async def _exists(self, chat_id: int, path: str) -> bool:
-        try:
+        exists = getattr(self.sandbox, "exists", None)
+        if exists is not None:
+            # SandboxError here is a TRANSPORT failure, not "file missing" —
+            # let it propagate so dispatch reports the error instead of the
+            # write path silently clobbering the file.
+            return await exists(chat_id, path)
+        try:  # fallback for backends without an existence check
             await self.sandbox.read_file(chat_id, path)
             return True
         except SandboxError:

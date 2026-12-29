@@ -14,7 +14,19 @@ from astro_tg.storage.secrets import SecretStore
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Restrictive umask BEFORE anything else: no file the process creates
+    # (secrets, database, keys) may ever be group/world readable, and the
+    # database/secrets are opened later in this function.
+    try:
+        import os
+
+        os.umask(0o077)
+    except OSError:
+        pass
+
     parser = argparse.ArgumentParser(prog="astro-tg", description="ASTRO TG Telegram bot")
+    parser.add_argument("command", nargs="?", choices=["run"], default="run",
+                        help="command to run (only 'run' is supported)")
     parser.add_argument("--config", help="path to astro-tg.toml")
     parser.add_argument("--log-level", help="override log level")
     args = parser.parse_args(argv)
@@ -61,14 +73,6 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(config.log_level)
     log = logging.getLogger(__name__)
     log.info("config loaded from %s", config_path)
-
-    # Set a restrictive umask for anything the process creates (DB, keys, ...).
-    try:
-        import os
-
-        os.umask(0o077)
-    except OSError:
-        pass
 
     from astro_tg.bot.dispatcher import run as run_bot
     from astro_tg.storage.database import Database

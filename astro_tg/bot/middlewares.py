@@ -85,7 +85,8 @@ class AccessControlMiddleware(BaseMiddleware):
         bot = data.get("bot")
         if bot is not None:
             await bot.send_message(
-                event.chat.id, "setup not finished — run the installer or send /start <code>"
+                event.chat.id,
+                "setup not finished — run the installer or send /start &lt;code&gt;",
             )
         return None
 

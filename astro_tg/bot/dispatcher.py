@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import signal
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -37,13 +35,15 @@ def build_dispatcher(
     wizards: WizardManager,
     agent: AgentLoop | None = None,
     sandbox: SandboxManager | None = None,
+    bot_username: str | None = None,
 ) -> Dispatcher:
     if sandbox is None:
         sandbox = SandboxManager(config)
     if agent is None:
-        agent = AgentLoop(store, providers, tools=ToolGateway(sandbox))
+        agent = AgentLoop(store, providers, config=config, tools=ToolGateway(sandbox))
     dp = Dispatcher(config=config, store=store, secrets=secrets, providers=providers,
-                    wizards=wizards, agent=agent, sandbox=sandbox)
+                    wizards=wizards, agent=agent, sandbox=sandbox,
+                    bot_username=bot_username)
     dp.message.middleware(AccessControlMiddleware(config))
     dp.message.middleware(RateLimitMiddleware(config))
     dp.include_router(commands.start.router)
@@ -74,27 +74,17 @@ async def run(config: Config, secrets: SecretStore, db: Database) -> None:
         raise SystemExit(f"refusing to start: {exc}") from None
     await sandbox.reconcile()  # PLAN §13: restore VM state after a restart
     sandbox.start_reaper()
-    dp = build_dispatcher(config, store, secrets, provider_service, WizardManager(),
-                          sandbox=sandbox)
-
-    stop = asyncio.Event()
-
-    def _signal(*_: object) -> None:
-        log.info("shutdown signal received")
-        stop.set()
-
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            loop.add_signal_handler(sig, _signal)
-        except NotImplementedError:  # Windows
-            signal.signal(sig, _signal)
-
     me = await bot.get_me()
     log.info("ASTRO TG v%s started as @%s (long polling)", __version__, me.username)
+    dp = build_dispatcher(config, store, secrets, provider_service, WizardManager(),
+                          sandbox=sandbox, bot_username=me.username,
+                          agent=AgentLoop(store, provider_service, config=config,
+                                          tools=ToolGateway(sandbox)))
 
     try:
-        await dp.start_polling(bot, handle_signals=False, _stop_event=stop)  # type: ignore[call-arg]
+        # close_bot_session=False: the bot session is closed exactly once,
+        # by the explicit close below (single ownership)
+        await dp.start_polling(bot, handle_signals=True, close_bot_session=False)
     finally:
         await sandbox.stop_reaper()
         await bot.session.close()

@@ -78,13 +78,16 @@ class TestEffortMapping:
     )
 
     def test_openai_reasoning_effort(self) -> None:
-        for effort in ("low", "medium", "high"):
+        for effort in ("medium", "high"):
             payload = OpenAICompatibleProvider.build_payload(
                 ChatRequest(model="m", effort=effort)
             )
             assert payload["reasoning_effort"] == effort
             assert payload["stream"] is True
             assert payload["stream_options"] == {"include_usage": True}
+        # "low" is the API default: omitted so strict endpoints accept the body
+        low = OpenAICompatibleProvider.build_payload(ChatRequest(model="m", effort="low"))
+        assert "reasoning_effort" not in low
         no_usage = OpenAICompatibleProvider.build_payload(self.REQ, include_usage=False)
         assert "stream_options" not in no_usage
 
@@ -443,7 +446,10 @@ class TestCompact:
         )
         before_ids = set(app.store.tracked_messages(1))
 
-        reply = await app.send("/compact")
+        seen = len(app.bot.sent)
+        await app.send("/compact")
+        await app.agent.wait(1)  # /compact runs as a managed task now
+        reply = "\n".join(app.bot.sent[seen:])
         assert reply.split("\n")[0].startswith("· ")  # compaction placeholder
 
         session = app.store.get_active(1)
@@ -462,13 +468,17 @@ class TestCompact:
     async def test_compact_needs_provider(self, app) -> None:
         session = app.store.create(1)
         app.store.add_message(session.id, "user", "hello")
-        reply = await app.send("/compact")
-        assert "compaction needs a connected provider" in reply
+        seen = len(app.bot.sent)
+        await app.send("/compact")
+        await app.agent.wait(1)
+        assert "compaction needs a connected provider" in "\n".join(app.bot.sent[seen:])
 
     async def test_compact_empty_session(self, app) -> None:
         app.connect()
-        reply = await app.send("/compact")
-        assert "nothing to compact" in reply
+        seen = len(app.bot.sent)
+        await app.send("/compact")
+        await app.agent.wait(1)
+        assert "nothing to compact" in "\n".join(app.bot.sent[seen:])
 
 
 # -- wizard interaction ---------------------------------------------------------------------

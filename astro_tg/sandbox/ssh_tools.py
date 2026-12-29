@@ -144,9 +144,10 @@ class RemoteToolsMixin:
 
     async def read_file(self, chat_id: int, path: str) -> bytes:
         target = self._remote_path(path)
-        code, out, err = await self._remote(
-            chat_id, f"base64 < {shlex.quote(target)}", timeout=30.0
-        )
+        # head -c keeps huge files from being fully base64'd (and buffered)
+        # before the size cap is applied — one extra byte marks oversize.
+        remote = f"head -c {READ_CAP + 1} {shlex.quote(target)} | base64"
+        code, out, err = await self._remote(chat_id, remote, timeout=30.0)
         if code != 0:
             raise SandboxError(f"cannot read {path}: {err.decode(errors='replace').strip()}")
         try:
@@ -156,6 +157,31 @@ class RemoteToolsMixin:
         if len(data) > READ_CAP:
             raise SandboxError(f"file too large to read (>{READ_CAP // 1024} KiB): {path}")
         return data
+
+    async def exists(self, chat_id: int, path: str) -> bool:
+        target = self._remote_path(path)
+        code, _, err = await self._remote(
+            chat_id, f"test -e {shlex.quote(target)}", timeout=30.0
+        )
+        if code == 255:
+            # ssh transport failure (VM unreachable / connection refused) —
+            # NOT "file missing"; raise so callers never treat it as "absent"
+            raise SandboxError(
+                "cannot check the file: "
+                + (err.decode(errors="replace").strip() or "ssh connection failed")
+            )
+        return code == 0
+
+    async def make_directory(self, chat_id: int, path: str) -> None:
+        """mkdir -p over the remote transport; nonzero exit raises."""
+        target = self._remote_path(path)  # check_path: workspace-relative only
+        code, _, err = await self._remote(
+            chat_id, f"mkdir -p -- {shlex.quote(target)}", timeout=30.0
+        )
+        if code != 0:
+            raise SandboxError(
+                "mkdir failed: " + err.decode(errors="replace").strip()
+            )
 
     async def write_file(self, chat_id: int, path: str, content: bytes) -> None:
         if len(content) > WRITE_CAP:

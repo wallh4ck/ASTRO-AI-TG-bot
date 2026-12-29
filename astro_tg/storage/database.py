@@ -6,7 +6,6 @@ WAL mode, 0600 file permissions. Migrations are versioned via user_version.
 from __future__ import annotations
 
 import logging
-import shutil
 import sqlite3
 from pathlib import Path
 
@@ -106,7 +105,17 @@ class Database:
             log.info("migrating database from v%d to v%d", version, len(MIGRATIONS))
             if self.path != Path(":memory:") and self.path.exists():
                 backup = self.path.with_suffix(f".db.v{version}.bak")
-                shutil.copy2(self.path, backup)
+                # sqlite3 online backup: consistent even under WAL, unlike copy2
+                dst = sqlite3.connect(str(backup))
+                try:
+                    with dst:
+                        self.conn.backup(dst)
+                finally:
+                    dst.close()
+                try:
+                    backup.chmod(0o600)
+                except OSError:
+                    log.warning("could not chmod 0600 on %s", backup)
                 log.info("database backup at %s", backup)
         for i, script in enumerate(MIGRATIONS[version:], start=version + 1):
             with self.conn:

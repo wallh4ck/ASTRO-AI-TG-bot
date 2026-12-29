@@ -11,7 +11,7 @@ command="/opt/astro-tg/.venv/bin/astro-tg"
 command_args="run --config /etc/astro-tg/astro-tg.toml"
 command_user="astro-tg"
 supervisor="supervise-daemon"
-supervise_daemon_args="--env PYTHONUNBUFFERED=1 --umask 0077"
+supervise_daemon_args="--env PYTHONUNBUFFERED=1 --env UV_PYTHON_INSTALL_DIR=/opt/astro-tg/python --umask 0077"
 output_log="/var/log/astro-tg/astro-tg.log"
 error_log="/var/log/astro-tg/astro-tg.log"
 

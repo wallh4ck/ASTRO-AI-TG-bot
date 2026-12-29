@@ -8,6 +8,8 @@ chat.py and covers both generations and wizards).
 
 from __future__ import annotations
 
+from html import escape as html_escape
+
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
@@ -30,7 +32,7 @@ _CANCEL_HINT = "send /cancel to abort (wizard times out in 10 minutes)"
 def _presets_text() -> str:
     lines = ["connect a provider — reply with its number:"]
     for i, preset in enumerate(ordered_presets(), 1):
-        lines.append(f"  {i}. {preset.name}")
+        lines.append(f"  {i}. {html_escape(preset.name)}")
     lines.append(f"\n{_CANCEL_HINT}")
     return "\n".join(lines)
 
@@ -38,13 +40,13 @@ def _presets_text() -> str:
 def _key_prompt(preset: Preset) -> str:
     if preset.requires_api_key:
         return (
-            f"send the API key for {preset.name} as your NEXT message"
+            f"send the API key for {html_escape(preset.name)} as your NEXT message"
             " (never as a command argument).\n"
             "the message will be deleted right after processing.\n"
             f"{_CANCEL_HINT}"
         )
     return (
-        f"send the API key for {preset.name} as your next message,\n"
+        f"send the API key for {html_escape(preset.name)} as your next message,\n"
         "or '-' if this endpoint needs no key.\n"
         "the message will be deleted right after processing.\n"
         f"{_CANCEL_HINT}"
@@ -136,7 +138,7 @@ async def _receive_key(
     api_key = None if text == "-" else text
     if api_key is None and preset.requires_api_key:
         await send_tracked(
-            bot, store, chat_id, f"{preset.name} requires an API key — send it, or /cancel"
+            bot, store, chat_id, f"{html_escape(preset.name)} requires an API key — send it, or /cancel"
         )
         return
 
@@ -152,7 +154,7 @@ async def _receive_key(
     except ProviderError as exc:
         await send_tracked(
             bot, store, chat_id,
-            f"validation failed: {exc}\nsend the key again, or /cancel",
+            f"validation failed: {html_escape(str(exc))}\nsend the key again, or /cancel",
         )
         return  # nothing was stored; the wizard stays for a retry
     finally:
@@ -163,7 +165,7 @@ async def _receive_key(
     note = "" if deleted else "\nnote: could not delete your key message — remove it manually"
     await send_tracked(
         bot, store, chat_id,
-        f"connected {preset.name}\npick a model with /models{note}",
+        f"connected {html_escape(preset.name)}\npick a model with /models{note}",
     )
 
 

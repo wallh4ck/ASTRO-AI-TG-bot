@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from html import escape as html_escape
+
 BANNER = """\
 ╭──────────────────────────╮
 │· ✦ ▐█▜█▜█▌ ✦ ·  ASTRO AI │
@@ -25,7 +27,9 @@ def session_start_message(
     is the reasoning effort (low | medium | high).
     """
     model_line = (
-        f"<code>{model}</code> / {effort}" if model else "not selected — /login, /models"
+        f"<code>{html_escape(model)}</code> / {effort}"
+        if model
+        else "not selected — /login, /models"
     )
     lines = [
         banner_html(),

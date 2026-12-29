@@ -106,7 +106,9 @@ class OpenAICompatibleProvider(Provider):
         return converted
 
     @staticmethod
-    def build_payload(request: ChatRequest, include_usage: bool = True) -> dict[str, Any]:
+    def build_payload(
+        request: ChatRequest, include_usage: bool = True, include_reasoning: bool = True
+    ) -> dict[str, Any]:
         """Chat Completions body; reasoning effort via reasoning_effort."""
         payload: dict[str, Any] = {
             "model": request.model,
@@ -117,7 +119,8 @@ class OpenAICompatibleProvider(Provider):
         if include_usage:
             # some servers ignore or reject this — retry without it on HTTP 400
             payload["stream_options"] = {"include_usage": True}
-        if request.effort in ("low", "medium", "high"):
+        if include_reasoning and request.effort in ("medium", "high"):
+            # "low" is the API default — omit it so strict endpoints accept us
             payload["reasoning_effort"] = request.effort
         if request.tools:
             payload["tools"] = OpenAICompatibleProvider.convert_tools(request.tools)
@@ -130,8 +133,10 @@ class OpenAICompatibleProvider(Provider):
                 yield event
             yield ProviderEvent(done=True)
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 400 and "stream_options" in payload:
-                # endpoint rejects stream_options — retry once without it
+            retryable = "stream_options" in payload or "reasoning_effort" in payload
+            if exc.response.status_code == 400 and retryable:
+                # endpoint rejects stream_options / reasoning_effort — retry
+                # once without whichever optional fields we sent
                 async for event in self.stream_chat_retry(request):
                     yield event
                 return
@@ -140,8 +145,8 @@ class OpenAICompatibleProvider(Provider):
             raise self._friendly_error(exc) from None
 
     async def stream_chat_retry(self, request: ChatRequest) -> AsyncIterator[ProviderEvent]:
-        """Second attempt without stream_options (graceful degradation)."""
-        payload = self.build_payload(request, include_usage=False)
+        """Second attempt without stream_options/reasoning_effort (degradation)."""
+        payload = self.build_payload(request, include_usage=False, include_reasoning=False)
         try:
             async for event in self._stream_events(payload, want_usage=False):
                 yield event
@@ -158,6 +163,12 @@ class OpenAICompatibleProvider(Provider):
         async for obj in self.stream_sse(
             self.url(self.config.chat_path), payload, self._headers()
         ):
+            err = obj.get("error")
+            if err:
+                # mid-stream error chunk: surface it instead of finishing empty
+                message = err.get("message") if isinstance(err, dict) else None
+                yield ProviderEvent(error=f"provider error: {message or 'stream aborted'}")
+                return
             for choice in obj.get("choices", []):
                 delta = choice.get("delta") or {}
                 text = delta.get("content")

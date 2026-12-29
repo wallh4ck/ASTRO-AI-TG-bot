@@ -17,6 +17,7 @@ from aiogram.filters import Command
 from aiogram.types import Message
 
 from astro_tg.agent.orchestrator import AgentLoop
+from astro_tg.bot.access import owner_id as resolve_owner_id
 from astro_tg.bot.cleanup import send_tracked
 from astro_tg.bot.wizard import WizardManager
 from astro_tg.config import Config
@@ -83,8 +84,10 @@ async def cmd_retry(
 ) -> None:
     """/retry — resend the last user message through the loop."""
     user_id = message.from_user.id
-    if message.chat.type != "private" and config.security.admin_ids:
-        user_id = config.security.admin_ids[0]  # group: owner's provider connection
+    if message.chat.type != "private":
+        owner = resolve_owner_id(config, store)
+        if owner is not None:
+            user_id = owner  # group: owner's provider connection
     await agent.retry(bot, message.chat.id, user_id)
 
 
@@ -126,20 +129,22 @@ async def chat_message(
     wizards: WizardManager,
     agent: AgentLoop,
     config: Config,
+    bot_username: str | None = None,
 ) -> None:
     """Plain text → agent answer flow (spinner, stream, footer, history)."""
     if wizards.get(message.chat.id) is not None:
         raise SkipHandler  # an active wizard consumes this text, not the agent
     if message.chat.type != "private":
         # groups: only @mentions, prompt stripped, owner's provider connection
-        prompt = strip_mention(message.text or "", message.entities, bot_username(bot))
+        # real aiogram Bot has no .username attribute: the dispatcher injects
+        # the name from get_me() as workflow data; tests may set it on the bot
+        prompt = strip_mention(
+            message.text or "", message.entities,
+            bot_username or getattr(bot, "username", None),
+        )
         if prompt is None:
             return  # not addressed to the bot — stay silent
-        owner_id = (
-            config.security.admin_ids[0]
-            if config.security.admin_ids
-            else message.from_user.id
-        )
-        await agent.answer(bot, message.chat.id, owner_id, prompt)
+        owner = resolve_owner_id(config, store) or message.from_user.id
+        await agent.answer(bot, message.chat.id, owner, prompt)
         return
     await agent.answer(bot, message.chat.id, message.from_user.id, message.text or "")

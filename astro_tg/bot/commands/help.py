@@ -12,8 +12,8 @@ from astro_tg.storage.sessions import SessionStore
 router = Router()
 
 HELP = """Commands:
-  setup:    /login, /logout, /providers, /models, /models refresh, /model <id>
-  sessions: /new, /clear, /sessions, /resume <id>, /rename, /delete, /init, /compact
+  setup:    /login, /logout, /providers, /models, /models refresh, /model &lt;id&gt;
+  sessions: /new, /clear, /sessions, /resume &lt;id&gt;, /rename, /delete, /init, /compact
   agent:    /cancel, /retry, /usage, /status, /help
   sandbox:  /sandbox, /sandbox stop, /sandbox restart, /sandbox reset
 

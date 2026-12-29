@@ -114,7 +114,10 @@ class AnthropicProvider(Provider):
 
         Assistant tool turns become tool_use blocks; tool results become
         tool_result blocks inside a user turn; consecutive same-role turns
-        are merged (the API requires strict alternation).
+        are merged (the API requires strict alternation). Every content is
+        normalized to a block list BEFORE merging, so str content (e.g.
+        consecutive user turns after /cancel or /retry) can never be
+        unpacked character-by-character into a previous list.
         """
         out: list[dict[str, Any]] = []
         for m in messages:
@@ -143,15 +146,17 @@ class AnthropicProvider(Provider):
                     }],
                 }
             elif role == "assistant":
-                entry = {"role": "assistant", "content": str(m.get("content", ""))}
+                entry = {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": str(m.get("content", ""))}],
+                }
             else:
-                entry = {"role": "user", "content": str(m.get("content", ""))}
+                entry = {
+                    "role": "user",
+                    "content": [{"type": "text", "text": str(m.get("content", ""))}],
+                }
             if out and out[-1]["role"] == entry["role"]:
-                prev = out[-1]["content"]
-                if isinstance(prev, str):
-                    out[-1]["content"] = [{"type": "text", "text": prev}, *entry["content"]]
-                else:
-                    prev.extend(entry["content"])
+                out[-1]["content"].extend(entry["content"])
             else:
                 out.append(entry)
         return out
@@ -172,10 +177,10 @@ class AnthropicProvider(Provider):
         if system_parts:
             payload["system"] = "\n\n".join(str(p) for p in system_parts)
         if thinking and THINKING_BUDGETS.get(request.effort):
-            payload["thinking"] = {
-                "type": "enabled",
-                "budget_tokens": THINKING_BUDGETS[request.effort],
-            }
+            budget = THINKING_BUDGETS[request.effort]
+            payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
+            # thinking tokens count against max_tokens: keep room for the answer
+            payload["max_tokens"] = max(request.max_tokens, budget + 4096)
         if request.tools:
             payload["tools"] = AnthropicProvider.convert_tools(request.tools)
         return payload
@@ -185,7 +190,7 @@ class AnthropicProvider(Provider):
         try:
             usage = Usage()
             async for event in self._stream_events(payload):
-                if event.text or event.done or event.tool_calls:
+                if event.error or event.text or event.done or event.tool_calls:
                     yield event
                 elif event.usage:
                     usage.input_tokens = event.usage.input_tokens or usage.input_tokens
@@ -212,6 +217,12 @@ class AnthropicProvider(Provider):
         """Parse the Messages API SSE stream into events (raw errors propagate)."""
         pending: dict[int, dict[str, str]] = {}  # block index → tool_use accumulator
         async for obj in self.stream_sse(self.url(self.config.chat_path), payload, self._headers()):
+            err = obj.get("error")
+            if err or obj.get("type") == "error":
+                # mid-stream error chunk: surface it instead of finishing empty
+                message = (err or {}).get("message") if isinstance(err, dict) else None
+                yield ProviderEvent(error=f"provider error: {message or 'stream aborted'}")
+                return
             kind = obj.get("type")
             if kind == "content_block_delta":
                 delta = obj.get("delta") or {}

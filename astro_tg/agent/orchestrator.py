@@ -21,9 +21,10 @@ from typing import Any
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 
-from astro_tg.bot.cleanup import send_tracked, wipe_chat
+from astro_tg.bot.cleanup import MAX_MESSAGE_LEN, send_tracked, split_with_footer, wipe_chat
 from astro_tg.bot.mascot import session_start_message
 from astro_tg.bot.spinner import STAR_FRAMES, random_spinner
+from astro_tg.config import Config
 from astro_tg.providers.base import ChatRequest, ProviderError, Usage
 from astro_tg.providers.service import ProviderService
 from astro_tg.sandbox.base import SandboxError
@@ -62,6 +63,7 @@ TOOL_DIGEST_CAP = 400
 
 NOT_CONNECTED_HINT = "not connected — /login and /models"
 ALREADY_WORKING = "already working — /cancel to abort"
+TOO_BUSY = "busy — try again shortly"
 
 
 def format_tokens_per_second(usage: Usage | None, duration: float) -> str | None:
@@ -119,10 +121,12 @@ class AgentLoop:
         store: SessionStore,
         providers: ProviderService,
         tools: ToolGateway | None = None,
+        config: Config | None = None,
     ) -> None:
         self.store = store
         self.providers = providers
         self.tools = tools
+        self.config = config
         self._tasks: dict[int, asyncio.Task[None]] = {}
         self._animations: dict[int, asyncio.Task[None]] = {}
 
@@ -132,21 +136,61 @@ class AgentLoop:
         task = self._tasks.get(chat_id)
         return task is not None and not task.done()
 
+    def _too_busy(self) -> bool:
+        """True when active generations reached limits.max_concurrent_agent_loops."""
+        if self.config is None:
+            return False
+        active = sum(1 for t in self._tasks.values() if not t.done())
+        return active >= max(1, self.config.limits.max_concurrent_agent_loops)
+
     def start(self, chat_id: int, coro: Any) -> asyncio.Task[None]:
         """Register one generation task for the chat (replaces any finished one)."""
         task = asyncio.create_task(coro)
         self._tasks[chat_id] = task
-        task.add_done_callback(lambda _: self._tasks.pop(chat_id, None))
+        # Only pop OUR entry: a newer task for the same chat must not be
+        # evicted by an older one finishing (registry race).
+        task.add_done_callback(
+            lambda t: self._tasks.pop(chat_id, None) if self._tasks.get(chat_id) is t else None
+        )
         return task
 
     def cancel(self, chat_id: int) -> bool:
-        """Abort generation + animation; True if something was running."""
+        """Abort generation + animation; True if something was running.
+
+        Does NOT wait for the tasks to finish — use cancel_and_wait() when
+        the session is about to be mutated right after (that variant grabs
+        the tasks BEFORE cancelling, so wait() cannot miss them).
+        """
         stopped = False
         for registry in (self._tasks, self._animations):
             task = registry.pop(chat_id, None)
             if task is not None and not task.done():
                 task.cancel()
                 stopped = True
+        return stopped
+
+    async def cancel_and_wait(self, chat_id: int) -> bool:
+        """Cancel the chat's generation + animation and WAIT for both to end.
+
+        Both tasks are grabbed (and popped) BEFORE being cancelled, so the
+        awaited tasks are exactly the ones that were cancelled — a dying
+        generation can never keep running while the caller mutates or wipes
+        the session (late answers into a wiped chat, FK crashes).
+        """
+        grabbed: list[asyncio.Task[None]] = []
+        stopped = False
+        for registry in (self._tasks, self._animations):
+            task = registry.get(chat_id)
+            if task is None:
+                continue
+            if registry.get(chat_id) is task:
+                registry.pop(chat_id, None)
+            grabbed.append(task)
+            if not task.done():
+                task.cancel()
+                stopped = True
+        if grabbed:
+            await asyncio.gather(*grabbed, return_exceptions=True)
         return stopped
 
     async def wait(self, chat_id: int) -> None:
@@ -167,6 +211,9 @@ class AgentLoop:
             return
         if self.is_running(chat_id):
             await send_tracked(bot, self.store, chat_id, ALREADY_WORKING)
+            return
+        if self._too_busy():
+            await send_tracked(bot, self.store, chat_id, TOO_BUSY)
             return
         if record_user:
             self.store.add_message(session.id, "user", text)
@@ -196,6 +243,9 @@ class AgentLoop:
         if self.is_running(chat_id):
             await send_tracked(bot, self.store, chat_id, ALREADY_WORKING)
             return
+        if self._too_busy():
+            await send_tracked(bot, self.store, chat_id, TOO_BUSY)
+            return
         self.start(chat_id, self._generate(bot, chat_id, user_id, session))
 
     async def _generate(
@@ -220,7 +270,11 @@ class AgentLoop:
             self._animate(bot, chat_id, placeholder.message_id, stop)
         )
         self._animations[chat_id] = animation
-        animation.add_done_callback(lambda _: self._animations.pop(chat_id, None))
+        animation.add_done_callback(
+            lambda t: self._animations.pop(chat_id, None)
+            if self._animations.get(chat_id) is t
+            else None
+        )
 
         started = time.monotonic()
         answer = ""
@@ -278,7 +332,7 @@ class AgentLoop:
             await self._drop_placeholder(bot, chat_id, placeholder.message_id)
             log.warning("generation failed: provider=%s duration=%.1fs",
                         session.provider, time.monotonic() - started)
-            note = f"generation failed: {exc}"
+            note = f"generation failed: {html.escape(str(exc))}"
             if ran_tools:
                 # PLAN §13: never auto-retry a loop whose tools already ran —
                 # report what executed and let the user decide (/retry).
@@ -298,7 +352,8 @@ class AgentLoop:
             await self._drop_placeholder(bot, chat_id, placeholder.message_id)
             log.warning("generation failed: provider=%s duration=%.1fs",
                         session.provider, time.monotonic() - started)
-            await send_tracked(bot, self.store, chat_id, f"generation failed: {exc}")
+            await send_tracked(bot, self.store, chat_id,
+                               f"generation failed: {html.escape(str(exc))}")
             return
         finally:
             stop.set()
@@ -316,7 +371,8 @@ class AgentLoop:
             },
         )
         await self._drop_placeholder(bot, chat_id, placeholder.message_id)
-        await send_tracked(bot, self.store, chat_id, self._final_message(answer, session, usage, duration))
+        for chunk in self._final_chunks(answer, session, usage, duration):
+            await send_tracked(bot, self.store, chat_id, chunk)
         log.info("generation done: provider=%s model=%s %.1fs out_tokens=%s",
                  session.provider, session.model, duration,
                  usage.output_tokens if usage else None)
@@ -384,22 +440,35 @@ class AgentLoop:
         for role, content in self.store.history(session.id, active_only=True):
             if role == "system":
                 continue
+            if role == "summary":
+                # /compact summary: no provider accepts a "summary" role, so it
+                # becomes part of the system prompt instead.
+                system += f"\n\nPrevious conversation summary:\n{content}"
+                messages[0] = {"role": "system", "content": system}
+                continue
             if role == "tool":
                 messages.extend(_decode_tool_message(content))
             else:
                 messages.append({"role": role, "content": content})
         return messages
 
-    def _final_message(
+    def _final_chunks(
         self, answer: str, session: Session, usage: Usage | None, duration: float
-    ) -> str:
-        """Escaped answer + footer quote: Astro RnD / model / X t/s."""
-        text = html.escape(answer)
+    ) -> list[str]:
+        """Escaped answer split so the <blockquote> footer is never cut.
+
+        The BODY is split first; the footer is appended to the LAST chunk,
+        whose cap is reduced by the footer length so the whole final message
+        stays within Telegram's 4096-char limit.
+        """
+        body = html.escape(answer)
         footer = f"Astro RnD / {html.escape(session.model or '')}"
         tps = format_tokens_per_second(usage, duration)
         if tps:
             footer += f" / {tps} t/s"
-        return f"{text}\n<blockquote>{footer}</blockquote>"
+        return split_with_footer(
+            body, f"\n<blockquote>{footer}</blockquote>", MAX_MESSAGE_LEN
+        )
 
     # -- placeholder animation ---------------------------------------------------------
 
@@ -438,6 +507,17 @@ class AgentLoop:
 
     # -- /compact ---------------------------------------------------------------------
 
+    async def compact_now(self, bot: Bot, chat_id: int, user_id: int) -> None:
+        """Schedule /compact as a managed task so /cancel covers it too."""
+        if self.is_running(chat_id):
+            # a second /compact must never overwrite the running task entry
+            await send_tracked(bot, self.store, chat_id, ALREADY_WORKING)
+            return
+        if self._too_busy():
+            await send_tracked(bot, self.store, chat_id, TOO_BUSY)
+            return
+        self.start(chat_id, self.compact(bot, chat_id, user_id))
+
     async def compact(self, bot: Bot, chat_id: int, user_id: int) -> None:
         """/compact — summarize history, deactivate old context, wipe chat, card."""
         session = self.store.get_active(chat_id) or self.store.create(chat_id)
@@ -464,10 +544,17 @@ class AgentLoop:
                 messages=[
                     {"role": "system", "content": COMPACT_PROMPT},
                     # tool turns become readable digests so the summary covers
-                    # tool activity too (Phase 6); other roles pass through
+                    # tool activity too (Phase 6); a stored /compact summary
+                    # becomes a user message (no provider accepts "summary");
+                    # other roles pass through
                     *[
                         {"role": "assistant", "content": _tool_digest(content)}
                         if role == "tool"
+                        else {
+                            "role": "user",
+                            "content": f"Previous conversation summary:\n{content}",
+                        }
+                        if role == "summary"
                         else {"role": role, "content": content}
                         for role, content in history
                     ],
@@ -484,7 +571,8 @@ class AgentLoop:
             return
         except ProviderError as exc:
             await self._drop_placeholder(bot, chat_id, placeholder.message_id)
-            await send_tracked(bot, self.store, chat_id, f"compaction failed: {exc}")
+            await send_tracked(bot, self.store, chat_id,
+                               f"compaction failed: {html.escape(str(exc))}")
             return
         finally:
             await adapter.close()

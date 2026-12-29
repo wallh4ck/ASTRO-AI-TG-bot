@@ -84,6 +84,9 @@ class Config:
     database_path: str = "astro-tg.db"
     secrets_path: str = "secrets.json"
     log_level: str = "INFO"
+    # Path of the TOML file this config was loaded from (set by load_config);
+    # used by the native sandbox blacklist and the shell denylist.
+    config_path: str = ""
 
     def validate(self) -> list[str]:
         errors: list[str] = []
@@ -141,6 +144,7 @@ def load_config(path: Path) -> Config:
         secrets_path=raw.get("secrets_path", "secrets.json"),
         log_level=raw.get("log_level", "INFO").upper(),
     )
+    config.config_path = str(path)
     return config
 
 

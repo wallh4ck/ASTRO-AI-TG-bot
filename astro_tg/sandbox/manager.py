@@ -46,7 +46,7 @@ class SandboxManager:
             ]
             if extra_users and not config.sandbox.allow_unsafe_native:
                 raise SandboxError(NATIVE_MULTI_USER_ERROR)
-            self.backend: SandboxBackend = NativeBackend(config.sandbox)
+            self.backend: SandboxBackend = NativeBackend(config.sandbox, app_config=config)
         elif config.sandbox.backend == "lima":
             if shutil.which("limactl") is None:
                 raise SandboxError(
@@ -106,12 +106,22 @@ class SandboxManager:
             await self.backend.touch(chat_id)
             await self.backend.write_file(chat_id, path, content)
 
+    async def exists(self, chat_id: int, path: str) -> bool:
+        async with self._lock(chat_id):
+            await self.backend.touch(chat_id)
+            return await self.backend.exists(chat_id, path)
+
     async def list_files(
         self, chat_id: int, path: str, depth: int = 3, limit: int = 200
     ) -> list[str]:
         async with self._lock(chat_id):
             await self.backend.touch(chat_id)
             return await self.backend.list_files(chat_id, path, depth, limit)
+
+    async def make_directory(self, chat_id: int, path: str) -> None:
+        async with self._lock(chat_id):
+            await self.backend.touch(chat_id)
+            await self.backend.make_directory(chat_id, path)
 
     async def stop(self, chat_id: int) -> None:
         async with self._lock(chat_id):

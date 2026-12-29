@@ -6,10 +6,14 @@ to pick a model there, admins only, using the owner's provider connection.
 
 from __future__ import annotations
 
+from html import escape as html_escape
+
 from aiogram import Bot, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
+from astro_tg.bot.access import is_admin
+from astro_tg.bot.access import owner_id as resolve_owner_id
 from astro_tg.bot.cleanup import send_tracked
 from astro_tg.bot.wizard import Wizard, WizardManager, parse_choice
 from astro_tg.config import Config
@@ -22,7 +26,9 @@ router = Router()
 PAGE_SIZE = 10
 _CANCEL_HINT = "send /cancel to abort (wizard times out in 10 minutes)"
 
-GROUP_MODELS_NOTE = "model lists are private-chat only — use /model <id> [low|medium|high]"
+GROUP_MODELS_NOTE = (
+    "model lists are private-chat only — use /model &lt;id&gt; [low|medium|high]"
+)
 GROUP_ADMIN_ONLY = "in groups only admins can change the model"
 
 EFFORT_ALIASES = {
@@ -60,12 +66,12 @@ def paginate(models: list[ModelInfo], page: int) -> list[ModelInfo]:
 def render_page(models: list[ModelInfo], page: int, provider_name: str) -> str:
     items = paginate(models, page)
     lines = [
-        f"models for {provider_name} — page {page + 1}/{total_pages(models)}",
+        f"models for {html_escape(provider_name)} — page {page + 1}/{total_pages(models)}",
         "reply a number to select:",
     ]
     for i, m in enumerate(items, page * PAGE_SIZE + 1):
-        lines.append(f"  {i}. {m.display_name}  ({m.id})")
-    lines.append("\n/models next · /models prev · /models refresh · /model <id> · /cancel")
+        lines.append(f"  {i}. {html_escape(m.display_name)}  ({html_escape(m.id)})")
+    lines.append("\n/models next · /models prev · /models refresh · /model &lt;id&gt; · /cancel")
     return "\n".join(lines)
 
 
@@ -102,7 +108,7 @@ async def cmd_models(
             wizards.start(chat_id, "models", "provider", connections=entries)
             lines = ["models for which provider? reply with its number:"]
             for i, (_, name) in enumerate(entries, 1):
-                lines.append(f"  {i}. {name}")
+                lines.append(f"  {i}. {html_escape(name)}")
             lines.append(f"\n{_CANCEL_HINT}")
             await send_tracked(bot, store, chat_id, "\n".join(lines))
         return
@@ -138,33 +144,33 @@ async def cmd_model(
 ) -> None:
     chat_id = message.chat.id
     group = message.chat.type != "private"
-    if group and not config.security.is_admin(message.from_user.id):
+    if group and not is_admin(config, store, message.from_user.id):
         await send_tracked(bot, store, chat_id, GROUP_ADMIN_ONLY)
         return
     # groups use the owner's provider connection (no keys of their own)
-    user_id = (
-        config.security.admin_ids[0]
-        if group and config.security.admin_ids
-        else message.from_user.id
-    )
+    user_id = message.from_user.id
+    if group:
+        owner = resolve_owner_id(config, store)
+        if owner is not None:
+            user_id = owner
     model_id, effort, valid = parse_model_args((command.args or "").strip())
     if not model_id:
         session = store.get_active(chat_id)
         current = (
-            f"current model: <code>{session.model}</code> / {session.effort}"
+            f"current model: <code>{html_escape(session.model or '')}</code> / {session.effort}"
             if session and session.model
             else "no model selected yet"
         )
         await send_tracked(
             bot, store, chat_id,
-            f"{current}\nusage: /model <model_id> [low|medium|high] — or /models in a private chat",
+            f"{current}\nusage: /model &lt;model_id&gt; [low|medium|high] — or /models in a private chat",
         )
         return
     if not valid:
         await send_tracked(
             bot, store, chat_id,
             "effort must be low, medium or high (0/1/2 also work)\n"
-            "usage: /model <model_id> [low|medium|high]",
+            "usage: /model &lt;model_id&gt; [low|medium|high]",
         )
         return
     conns = providers.list(user_id)
@@ -185,7 +191,8 @@ async def cmd_model(
     note = f" / {effort}" if effort else ""
     await send_tracked(
         bot, store, chat_id,
-        f"model set: {model_id}{note} (manual entry) via {conn.display_name}",
+        f"model set: <code>{html_escape(model_id)}</code>{note} (manual entry)"
+        f" via {html_escape(conn.display_name)}",
     )
 
 
@@ -210,15 +217,15 @@ async def _show_models(
         wizards.finish(chat_id)
         await send_tracked(
             bot, store, chat_id,
-            f"could not fetch the model list: {exc}\n"
-            "try /models refresh, or pick manually with /model <model_id>",
+            f"could not fetch the model list: {html_escape(str(exc))}\n"
+            "try /models refresh, or pick manually with /model &lt;model_id&gt;",
         )
         return
     if not models:
         wizards.finish(chat_id)
         await send_tracked(
             bot, store, chat_id,
-            "the endpoint returned no models — pick manually with /model <model_id>",
+            "the endpoint returned no models — pick manually with /model &lt;model_id&gt;",
         )
         return
     page = min(page, total_pages(models) - 1)
@@ -260,7 +267,8 @@ async def handle_models_step(
         models = await providers.fetch_models(message.from_user.id, preset_id)
     except ProviderError as exc:
         wizards.finish(chat_id)
-        await send_tracked(bot, store, chat_id, f"could not fetch the model list: {exc}")
+        await send_tracked(
+            bot, store, chat_id, f"could not fetch the model list: {html_escape(str(exc))}")
         return
     if not 1 <= n <= len(models):
         await send_tracked(bot, store, chat_id, f"no model number {n} — pick from the list")
@@ -271,7 +279,8 @@ async def handle_models_step(
     _apply_model(message, store, wizards, preset_id, chosen.id)
     await send_tracked(
         bot, store, chat_id,
-        f"model set: {chosen.id} ({chosen.display_name}) via {name}",
+        f"model set: <code>{html_escape(chosen.id)}</code>"
+        f" ({html_escape(chosen.display_name)}) via {html_escape(name)}",
     )
 
 

@@ -104,9 +104,30 @@ def preflight(platform: Platform, backend: str) -> list[MissingDep]:
                 )
             )
 
-    need("python3", "python 3.12+ is required", "python3", "python3", "python@3.12")
+    # Python check: judge the RUNNING interpreter, not a "python3" on PATH
+    # (Alpine images often ship a python3 that is not 3.12).
+    if not python_ok():
+        missing.append(
+            MissingDep(
+                name="python 3.12+",
+                reason=(
+                    "python 3.12+ is required "
+                    f"(this interpreter is {sys.version_info[0]}.{sys.version_info[1]})"
+                ),
+                install_cmd=_pkg_cmd(platform, "python3", "python3", "python@3.12"),
+            )
+        )
     if backend == "qemu":
         need("qemu-img", "qcow2 overlay disks", "qemu-img", "qemu-utils", "qemu")
+        if platform.arch == "aarch64":
+            qemu_system = "qemu-system-aarch64"
+            packages = ("qemu-system-aarch64", "qemu-system-arm", "qemu")
+        else:
+            qemu_system = "qemu-system-x86_64"
+            packages = ("qemu-system-x86_64", "qemu-system-x86", "qemu")
+        need(qemu_system, "the VM hypervisor itself", *packages)
+        need("ssh-keygen", "per-chat VM SSH keypairs", "openssh-keygen",
+             "openssh-client", "openssh")
         need("genisoimage", "NoCloud seed ISO", "genisoimage", "genisoimage", "genisoimage")
         need("ssh", "SSH client for the VM bridge", "openssh-client", "openssh-client", "openssh")
     elif backend == "lima":

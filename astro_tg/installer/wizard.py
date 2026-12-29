@@ -158,7 +158,7 @@ max_concurrent_vms = 4
 [sandbox]
 backend = "{spec.backend}"
 allow_unsafe_native = {"true" if spec.allow_unsafe_native else "false"}
-state_dir = "{spec.state_dir / "sandboxes"}"
+state_dir = "{spec.state_dir}"
 vm_memory = "{spec.vm_memory}"
 vm_smp = {spec.vm_smp}
 idle_timeout = {spec.idle_timeout}
@@ -268,7 +268,11 @@ class Installer:
 
     def run(self) -> int:
         if self.args.uninstall:
-            return self.uninstall()
+            try:
+                return self.uninstall()
+            except InstallerAbort as exc:
+                self.ui.say(f"\naborted: {exc}")
+                return 1
         config_path = self.config_path()
         if config_path.exists():
             return self.existing_config(config_path)
@@ -300,13 +304,18 @@ class Installer:
         if choice.startswith("r"):
             try:
                 spec = self.collect_spec()
+                return self.perform_install(spec)
             except InstallerAbort as exc:
                 self.ui.say(f"\naborted: {exc}")
                 return 1
-            return self.perform_install(spec)
-        return self.upgrade()
+        try:
+            return self.upgrade()
+        except InstallerAbort as exc:
+            self.ui.say(f"\naborted: {exc}")
+            return 1
 
     def upgrade(self) -> int:
+        self.require_root()
         self.ui.say("upgrading: reinstalling application code only...")
         self.create_venv()
         self.restart_service()
@@ -493,7 +502,16 @@ class Installer:
 
     # -- install -------------------------------------------------------------
 
+    def require_root(self) -> None:
+        """Linux installs need root (service user, /etc, /opt, /var/lib writes)."""
+        if self.platform.os != "macos" and os.geteuid() != 0:
+            raise InstallerAbort(
+                "the installer must run as root on Linux - re-run with sudo "
+                "(uninstall/upgrade included)"
+            )
+
     def perform_install(self, spec: InstallSpec) -> int:
+        self.require_root()
         log_dir = self.log_dir(spec.prefix)
         self.check_dependencies(spec)
         paths = write_layout(spec, log_dir)
@@ -629,6 +647,7 @@ class Installer:
     # -- uninstall ------------------------------------------------------------
 
     def uninstall(self) -> int:
+        self.require_root()
         self.ui.say("✦ ASTRO TG uninstall")
         init = self.platform.init
         if init == "openrc":

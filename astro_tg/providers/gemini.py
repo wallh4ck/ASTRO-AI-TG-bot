@@ -105,8 +105,20 @@ class GeminiProvider(Provider):
 
     @staticmethod
     def convert_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Internal common format (incl. tool turns) → Gemini contents."""
+        """Internal common format (incl. tool turns) → Gemini contents.
+
+        Consecutive same-role turns (e.g. two user turns after /cancel or
+        /retry) are merged into one content list — Gemini rejects repeated
+        roles in sequence.
+        """
         contents: list[dict[str, Any]] = []
+
+        def _add(role: str, parts: list[dict[str, Any]]) -> None:
+            if contents and contents[-1]["role"] == role:
+                contents[-1]["parts"].extend(parts)
+            else:
+                contents.append({"role": role, "parts": parts})
+
         for m in messages:
             role = m.get("role")
             if role == "system":
@@ -121,21 +133,18 @@ class GeminiProvider(Provider):
                     parts.append({"functionCall": {"name": tc["name"], "args": args}})
                 if m.get("content"):
                     parts.append({"text": str(m["content"])})
-                contents.append({"role": "model", "parts": parts})
+                _add("model", parts)
             elif role == "tool":
-                contents.append({
-                    "role": "user",
-                    "parts": [{
-                        "functionResponse": {
-                            "name": m.get("name", ""),
-                            "response": {"result": str(m.get("content", ""))},
-                        }
-                    }],
-                })
+                _add("user", [{
+                    "functionResponse": {
+                        "name": m.get("name", ""),
+                        "response": {"result": str(m.get("content", ""))},
+                    }
+                }])
             elif role == "assistant":
-                contents.append({"role": "model", "parts": [{"text": str(m.get("content", ""))}]})
+                _add("model", [{"text": str(m.get("content", ""))}])
             else:
-                contents.append({"role": "user", "parts": [{"text": str(m.get("content", ""))}]})
+                _add("user", [{"text": str(m.get("content", ""))}])
         return contents
 
     @staticmethod
@@ -184,6 +193,12 @@ class GeminiProvider(Provider):
     ) -> AsyncIterator[ProviderEvent]:
         """Parse streamGenerateContent SSE chunks (raw errors propagate)."""
         async for obj in self.stream_sse(self.chat_url(model), payload, self._headers(), params):
+            err = obj.get("error")
+            if err:
+                # mid-stream error chunk: surface it instead of finishing empty
+                message = err.get("message") if isinstance(err, dict) else None
+                yield ProviderEvent(error=f"provider error: {message or 'stream aborted'}")
+                return
             for candidate in obj.get("candidates", []):
                 for part in (candidate.get("content") or {}).get("parts", []):
                     if part.get("text"):
