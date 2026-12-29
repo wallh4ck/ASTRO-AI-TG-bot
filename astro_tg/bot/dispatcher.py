@@ -21,7 +21,12 @@ from astro_tg.storage.sessions import SessionStore
 from astro_tg.tools.gateway import ToolGateway
 
 from . import commands
-from .middlewares import AccessControlMiddleware, RateLimitMiddleware, UserTrackingMiddleware
+from .middlewares import (
+    AccessControlMiddleware,
+    EphemeralMiddleware,
+    RateLimitMiddleware,
+    UserTrackingMiddleware,
+)
 from .wizard import WizardManager
 
 log = logging.getLogger(__name__)
@@ -47,6 +52,7 @@ def build_dispatcher(
     dp.message.middleware(AccessControlMiddleware(config))
     dp.message.middleware(RateLimitMiddleware(config))
     dp.message.middleware(UserTrackingMiddleware(store))
+    dp.message.middleware(EphemeralMiddleware(store))
     dp.include_router(commands.start.router)
     dp.include_router(commands.help.router)
     dp.include_router(commands.status.router)

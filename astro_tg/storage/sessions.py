@@ -282,3 +282,11 @@ class SessionStore:
                 "DELETE FROM bot_messages WHERE chat_id=? AND message_id=?",
                 (chat_id, message_id),
             )
+
+    def forget_messages(self, chat_id: int, message_ids: list[int]) -> None:
+        """Untrack specific bot messages (e.g. after ephemeral deletion)."""
+        with self.db:
+            self.db.executemany(
+                "DELETE FROM bot_messages WHERE chat_id=? AND message_id=?",
+                [(chat_id, mid) for mid in message_ids],
+            )

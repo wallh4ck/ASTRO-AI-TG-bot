@@ -14,7 +14,7 @@ from aiogram.types import Message
 
 from astro_tg.bot.access import is_admin
 from astro_tg.bot.access import owner_id as resolve_owner_id
-from astro_tg.bot.cleanup import refresh_card, send_tracked
+from astro_tg.bot.cleanup import refresh_card, send_tracked, tidy_wizard_chat
 from astro_tg.bot.wizard import Wizard, WizardManager, parse_choice
 from astro_tg.config import Config
 from astro_tg.providers.base import ModelInfo, ProviderError
@@ -103,9 +103,11 @@ async def cmd_models(
     if wizard is None:
         if len(conns) == 1:
             await _show_models(message, bot, store, providers, wizards, conns[0].preset_id, 0)
+            wizards.get(chat_id, "models").data["cmd_msg_id"] = message.message_id
         else:
             entries = [(c.preset_id, c.display_name) for c in conns]
             wizards.start(chat_id, "models", "provider", connections=entries)
+            wizards.get(chat_id, "models").data["cmd_msg_id"] = message.message_id
             lines = ["models for which provider? reply with its number:"]
             for i, (_, name) in enumerate(entries, 1):
                 lines.append(f"  {i}. {html_escape(name)}")
@@ -115,6 +117,8 @@ async def cmd_models(
 
     preset_id: str = wizard.data.get("preset_id", "")
     page: int = wizard.data.get("page", 0)
+    # every /models invocation (incl. next/prev/refresh) is cleaned on completion
+    wizard.data.setdefault("cmd_msg_ids", []).append(message.message_id)
     if arg == "next":
         await _show_models(message, bot, store, providers, wizards, preset_id, page + 1)
     elif arg == "prev" and page > 0:
@@ -284,6 +288,10 @@ async def handle_models_step(
         f"model set: <code>{html_escape(chosen.id)}</code>"
         f" ({html_escape(chosen.display_name)}) via {html_escape(name)}",
     )
+    cmd_ids = [wizard.data.get("cmd_msg_id", 0), message.message_id] + wizard.data.get(
+        "cmd_msg_ids", []
+    )
+    await tidy_wizard_chat(bot, store, chat_id, cmd_ids)
 
 
 def _apply_model(

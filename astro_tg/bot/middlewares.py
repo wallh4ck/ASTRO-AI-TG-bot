@@ -142,3 +142,46 @@ class UserTrackingMiddleware(BaseMiddleware):
         if isinstance(event, Message) and event.from_user is not None:
             self.store.track_user_message(event.chat.id, event.message_id)
         return await handler(event, data)
+
+
+# Commands whose replies must STAY (session card, wizards, greeting).
+PERSISTENT_COMMANDS = {"start", "new", "clear", "compact", "login", "logout", "models"}
+
+
+class EphemeralMiddleware(BaseMiddleware):
+    """Ephemeral command feedback: 3s after a normal command ran, delete the
+    user's command message and the bot's replies it produced (the session
+    card and wizard flows are excluded via PERSISTENT_COMMANDS)."""
+
+    def __init__(self, store) -> None:
+        self.store = store
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        import asyncio
+
+        from astro_tg.bot.cleanup import card_message_id, delete_later
+
+        if not (isinstance(event, Message) and event.text and event.text.startswith("/")):
+            return await handler(event, data)
+        cmd = event.text.split()[0].lstrip("/").split("@")[0].lower()
+        if cmd in PERSISTENT_COMMANDS:
+            return await handler(event, data)
+
+        chat_id, user_msg_id = event.chat.id, event.message_id
+        before = set(self.store.tracked_messages(chat_id))
+        result = await handler(event, data)
+        bot = data.get("bot")
+        if bot is not None:
+            new_ids = [
+                i
+                for i in self.store.tracked_messages(chat_id)
+                if i not in before and i != card_message_id(chat_id)
+            ]
+            self.store.forget_messages(chat_id, new_ids)
+            asyncio.create_task(delete_later(bot, chat_id, [user_msg_id, *new_ids]))
+        return result

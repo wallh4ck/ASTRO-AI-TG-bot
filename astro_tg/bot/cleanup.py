@@ -140,3 +140,43 @@ async def wipe_chat(bot: Bot, store: SessionStore, chat_id: int) -> int:
     store.forget_chat(chat_id)
     clear_card(chat_id)
     return deleted
+
+
+def card_message_id(chat_id: int) -> int | None:
+    """Message id of the live session card (for exclusion from cleanups)."""
+    return _card_ids.get(chat_id)
+
+
+async def delete_later(
+    bot: Bot, chat_id: int, message_ids: list[int], delay: float = 3.0
+) -> None:
+    """Delete *message_ids* after *delay* seconds (best effort)."""
+    await asyncio.sleep(delay)
+    for mid in message_ids:
+        try:
+            await bot.delete_message(chat_id, mid)
+        except TelegramAPIError:
+            pass
+        await asyncio.sleep(0.02)
+
+
+async def tidy_wizard_chat(
+    bot: Bot, store: SessionStore, chat_id: int, extra_user_ids: list[int] | None = None
+) -> None:
+    """After a /models-style wizard completes: drop the command message, the
+    list pages and confirmations — keep only the session card. Runs on a
+    short delay so the user still sees the confirmation briefly."""
+    cmd_ids = list(extra_user_ids or [])
+    bot_ids = [i for i in store.tracked_messages(chat_id) if i != card_message_id(chat_id)]
+    store.forget_messages(chat_id, bot_ids)
+
+    async def _job() -> None:
+        await asyncio.sleep(3)
+        for mid in [*bot_ids, *cmd_ids]:
+            try:
+                await bot.delete_message(chat_id, mid)
+            except TelegramAPIError:
+                pass
+            await asyncio.sleep(0.02)
+
+    asyncio.create_task(_job())
