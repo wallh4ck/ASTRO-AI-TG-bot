@@ -14,7 +14,7 @@ from aiogram.types import Message
 
 from astro_tg.bot.access import is_admin
 from astro_tg.bot.access import owner_id as resolve_owner_id
-from astro_tg.bot.cleanup import send_tracked
+from astro_tg.bot.cleanup import refresh_card, send_tracked
 from astro_tg.bot.wizard import Wizard, WizardManager, parse_choice
 from astro_tg.config import Config
 from astro_tg.providers.base import ModelInfo, ProviderError
@@ -188,6 +188,7 @@ async def cmd_model(
         session = store.get_active(chat_id)
         if session:
             store.set_effort(session.id, effort)
+    await refresh_card(bot, store, chat_id)
     note = f" / {effort}" if effort else ""
     await send_tracked(
         bot, store, chat_id,
@@ -277,6 +278,7 @@ async def handle_models_step(
     record = providers.store.get(message.from_user.id, preset_id)
     name = record.display_name if record else preset_id
     _apply_model(message, store, wizards, preset_id, chosen.id)
+    await refresh_card(bot, store, chat_id)
     await send_tracked(
         bot, store, chat_id,
         f"model set: <code>{html_escape(chosen.id)}</code>"

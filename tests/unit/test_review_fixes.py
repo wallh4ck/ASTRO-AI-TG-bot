@@ -792,7 +792,7 @@ class TestMigrationBackup:
             Database(path)  # migration runs → backup of v4 data
         finally:
             dbmod.MIGRATIONS = original
-        backup = path.with_suffix(".db.v4.bak")
+        backup = path.with_suffix(f".db.v{len(MIGRATIONS)}.bak")
         assert backup.exists()
         assert statmod.S_IMODE(backup.stat().st_mode) == 0o600
         conn = sqlite3.connect(f"file:{backup}?mode=ro", uri=True)

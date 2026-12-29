@@ -80,6 +80,16 @@ MIGRATIONS: list[str] = [
     ALTER TABLE messages ADD COLUMN context_active INTEGER NOT NULL DEFAULT 1;
     CREATE INDEX idx_messages_session_active ON messages (session_id, context_active);
     """,
+    # v5: incoming user messages (wiped together with bot messages on /new /clear)
+    """
+    CREATE TABLE user_messages (
+        message_id  INTEGER NOT NULL,
+        chat_id     INTEGER NOT NULL,
+        created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (message_id, chat_id)
+    );
+    CREATE INDEX idx_user_messages_chat ON user_messages (chat_id);
+    """,
 ]
 
 

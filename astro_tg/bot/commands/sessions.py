@@ -15,8 +15,7 @@ from aiogram.types import Message
 
 from astro_tg.agent.orchestrator import AgentLoop
 from astro_tg.bot.access import is_admin, owner_id
-from astro_tg.bot.cleanup import send_tracked, wipe_chat
-from astro_tg.bot.mascot import session_start_message
+from astro_tg.bot.cleanup import refresh_card, send_card_tracked, send_tracked, wipe_chat
 from astro_tg.config import Config
 from astro_tg.storage.sessions import SessionStore
 
@@ -45,10 +44,7 @@ async def _fresh_session_card(
     """Wipe the chat, then show mascot + new session info (+ optional extra note)."""
     await wipe_chat(bot, store, chat_id)
     session = store.get_active(chat_id) or store.create(chat_id)
-    await send_tracked(
-        bot, store, chat_id,
-        session_start_message(session.short_id, session.model, session.effort),
-    )
+    await send_card_tracked(bot, store, chat_id, session)
     if extra:
         await send_tracked(bot, store, chat_id, extra)
 
@@ -106,7 +102,7 @@ async def cmd_sessions(
     lines = ["saved sessions (resumable):"]
     for s in archived:
         title = f" — {html_escape(s.title)}" if s.title else ""
-        lines.append(f"  {s.short_id}{title}  ({s.updated_at})")
+        lines.append(f"  <code>{s.short_id}</code>{title}  ({s.updated_at})")
     lines.append("\nuse: /resume &lt;short_id&gt;")
     await send_tracked(bot, store, message.chat.id, "\n".join(lines))
 
@@ -134,6 +130,7 @@ async def cmd_resume(
         return
     await _stop_generation(agent, message.chat.id)
     store.resume(message.chat.id, session.id)
+    await refresh_card(bot, store, message.chat.id)
     title = f" — {html_escape(session.title)}" if session.title else ""
     await send_tracked(
         bot, store, message.chat.id,
@@ -188,8 +185,8 @@ async def cmd_effort(
     if active is None:
         active = store.create(message.chat.id)
     store.set_effort(active.id, value)
-    model = f" {html_escape(active.model)} /" if active.model else ""
-    await send_tracked(bot, store, message.chat.id, f"reasoning effort set:{model} {value}")
+    await refresh_card(bot, store, message.chat.id)
+    await send_tracked(bot, store, message.chat.id, f"reasoning effort set: {value}")
 
 
 @router.message(Command("delete"))

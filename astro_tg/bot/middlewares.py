@@ -124,3 +124,21 @@ class RateLimitMiddleware(BaseMiddleware):
             hits.append(now)
             self._counted[user_id] = key
         return await handler(event, data)
+
+
+class UserTrackingMiddleware(BaseMiddleware):
+    """Record every incoming message id so wipe_chat() can delete user
+    messages too (private chats allow bots to delete them within 48h)."""
+
+    def __init__(self, store) -> None:
+        self.store = store
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        if isinstance(event, Message) and event.from_user is not None:
+            self.store.track_user_message(event.chat.id, event.message_id)
+        return await handler(event, data)

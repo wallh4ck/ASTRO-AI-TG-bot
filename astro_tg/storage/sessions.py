@@ -259,6 +259,21 @@ class SessionStore:
     def forget_chat(self, chat_id: int) -> None:
         with self.db:
             self.db.execute("DELETE FROM bot_messages WHERE chat_id=?", (chat_id,))
+            self.db.execute("DELETE FROM user_messages WHERE chat_id=?", (chat_id,))
+
+    def track_user_message(self, chat_id: int, message_id: int) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO user_messages (message_id, chat_id) VALUES (?,?)",
+                (message_id, chat_id),
+            )
+
+    def tracked_user_messages(self, chat_id: int) -> list[int]:
+        rows = self.db.execute(
+            "SELECT message_id FROM user_messages WHERE chat_id=? ORDER BY message_id",
+            (chat_id,),
+        ).fetchall()
+        return [r["message_id"] for r in rows]
 
     def forget_message(self, chat_id: int, message_id: int) -> None:
         """Stop tracking a single bot message (e.g. a deleted placeholder)."""
