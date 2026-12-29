@@ -1,0 +1,26 @@
+#!/sbin/openrc-run
+
+description="ASTRO TG - Telegram LLM agent bot"
+
+# Environment and umask are set at top level so the sourced script context
+# (and through it supervise-daemon and the bot process) inherits them.
+export PYTHONUNBUFFERED="1"
+umask 0077
+
+command="/opt/astro-tg/.venv/bin/astro-tg"
+command_args="run --config /etc/astro-tg/astro-tg.toml"
+command_user="astro-tg"
+supervisor="supervise-daemon"
+supervise_daemon_args="--env PYTHONUNBUFFERED=1 --umask 0077"
+output_log="/var/log/astro-tg/astro-tg.log"
+error_log="/var/log/astro-tg/astro-tg.log"
+
+depend() {
+    need net
+    after netmount firewall
+}
+
+start_pre() {
+    checkpath -d -o astro-tg:astro-tg -m 0750 "$(dirname "/var/log/astro-tg/astro-tg.log")"
+    return 0
+}

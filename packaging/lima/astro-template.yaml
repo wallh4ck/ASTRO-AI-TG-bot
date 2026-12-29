@@ -1,0 +1,49 @@
+# ASTRO TG Lima instance template (PLAN §5.1, macOS backend).
+#
+# This file is the BASE template: astro_tg/sandbox/lima.py renders a copy
+# per chat (state_dir/sandboxes/<chat_id>/lima.yaml) with {{VM_TYPE}},
+# {{CPUS}} and {{MEMORY}} substituted from sandbox.lima_vmtype /
+# sandbox.vm_smp / sandbox.vm_memory, then passes it to `limactl start`.
+#
+# Security notes:
+# - mounts are deliberately EMPTY: no host directory is ever shared with
+#   the guest (PLAN §5.1 — the VM must not see host files);
+# - the guest user is `astro`, a non-root account; note that Lima's own
+#   templates create a default sudo-capable user, so unlike the
+#   qemu/NoCloud seed the guest account may be able to escalate to root
+#   inside the VM — the VM boundary, not sudo, is the security boundary;
+# - Lima downloads and caches its own Linux image: there is no base image
+#   management for this backend.
+# - Lima manages its own SSH keypair for `limactl shell`; no per-instance
+#   key is generated on the ASTRO TG side.
+
+# vmType: vz (Apple Virtualization, fast) or qemu (fallback; set via
+# sandbox.lima_vmtype when vz is unavailable).
+vmType: {{VM_TYPE}}
+
+cpus: {{CPUS}}
+memory: {{MEMORY}}
+
+# CRITICAL: no host directories are mounted into the guest.
+mounts: []
+
+# Outbound-only user-mode networking; nothing is exposed to the LAN and
+# no port is forwarded to the host.
+networks:
+  - lima: user-v2
+
+# Non-root guest user for the tool transport (limactl shell --user astro).
+user:
+  name: astro
+
+# Equivalent of the qemu NoCloud seed (packaging/cloud-init/user-data):
+# a /workspace owned by the astro user and nothing else.
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      mkdir -p /workspace
+      chown astro:astro /workspace
+      chmod 750 /workspace
+
+message: "ASTRO TG sandbox instance — managed by astro-tg, do not edit."

@@ -1,0 +1,18 @@
+[Unit]
+Description=ASTRO TG - Telegram LLM agent bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=astro-tg
+Group=astro-tg
+Environment=PYTHONUNBUFFERED=1
+UMask=0077
+ExecStart=/opt/astro-tg/.venv/bin/astro-tg run --config /etc/astro-tg/astro-tg.toml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

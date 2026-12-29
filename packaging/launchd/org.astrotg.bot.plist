@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.astrotg.bot</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/astro-tg/.venv/bin/astro-tg</string>
+        <string>run</string>
+        <string>--config</string>
+        <string>/etc/astro-tg/astro-tg.toml</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/var/log/astro-tg/astro-tg.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/astro-tg/astro-tg.log</string>
+</dict>
+</plist>

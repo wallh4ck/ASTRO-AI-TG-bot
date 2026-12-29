@@ -1,0 +1,19 @@
+#cloud-config
+# ASTRO TG NoCloud seed (PLAN §5.5): user, SSH key, /workspace — nothing else.
+# {{SSH_PUBLIC_KEY}} is replaced with the per-VM ed25519 public key.
+
+users:
+  - name: astro
+    sudo: false
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - {{SSH_PUBLIC_KEY}}
+
+ssh_pwauth: false
+disable_root: true
+
+runcmd:
+  - mkdir -p /workspace
+  - chown astro:astro /workspace
+  - chmod 750 /workspace

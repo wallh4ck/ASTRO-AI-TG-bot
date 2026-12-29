@@ -1,0 +1,52 @@
+# ASTRO TG configuration example.
+# Copy to astro-tg.toml and edit. Secrets (bot token, provider API keys)
+# live in a separate secrets.json — never in this file.
+
+[security]
+# Numeric Telegram user IDs. Admins can manage providers and users.
+admin_ids = [123456789]
+# Optional extra allowed users (regular access, no admin rights).
+allowed_user_ids = []
+# Private chats only (recommended). Groups also need [chats] groups_enabled.
+private_chats_only = true
+
+[chats]
+# Group participation: answer only @mentions, session shared per chat,
+# provider taken from the admin's private-chat connection.
+groups_enabled = true
+
+[limits]
+rate_limit_per_minute = 30
+max_concurrent_agent_loops = 8
+max_concurrent_vms = 4
+
+[sandbox]
+# "qemu" (isolated VM per chat, recommended on Linux), "lima" (isolated VM
+# per chat on macOS — needs the limactl CLI; Lima downloads its own image)
+# or "native" (direct host access — single-user mode only, DANGEROUS: the
+# model can touch the host).
+backend = "qemu"
+# Lima VM type (backend = "lima"): "vz" (Apple Virtualization) or "qemu".
+# lima_vmtype = "vz"
+# Explicit override to allow native in a multi-user config. Understand the
+# risks before setting this (prompt injection = arbitrary host actions).
+# allow_unsafe_native = false
+# State directory (workspaces, VM overlays, images).
+state_dir = "state"
+# Debian 12 genericcloud cloud image; the installer verifies the SHA256.
+# base_image_url = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2"
+# base_image_sha256 = "<published checksum>"
+vm_memory = "2G"
+vm_smp = 2
+# Idle VMs are stopped after this many seconds (disk is kept).
+idle_timeout = 1800
+# NoCloud seed ISO builder (genisoimage, or cloud-localds-style tool).
+seed_tool = "genisoimage"
+# KVM acceleration; falls back to slow TCG when unavailable.
+kvm = true
+
+# Paths (relative to working dir, or absolute).
+# database_path = "/var/lib/astro-tg/astro-tg.db"
+# secrets_path  = "/etc/astro-tg/secrets.json"
+
+log_level = "INFO"
